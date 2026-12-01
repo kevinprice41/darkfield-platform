@@ -1,0 +1,141 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant-platform root — network, crypto, and per-tenant document store (Phase A)
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  VpcCidr:
+    Type: String
+    AllowedPattern: '([0-9]{1,3}\.){2}0\.0/16'
+  ZoneA:
+    Type: AWS::EC2::AvailabilityZone::Name
+  ZoneB:
+    Type: AWS::EC2::AvailabilityZone::Name
+  S3PrefixListId:
+    Type: String
+  FlowLogBucketArn:
+    Type: String
+  ExposureMode:
+    Type: String
+    Default: private
+    AllowedValues: [private, public-edge]
+  TrustedProductAccountId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([0-9]{12})?$'
+    Description: Usually empty; product runs in this tenant account
+  NetworkTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+  CryptoTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+  DocumentStoreTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+Resources:
+  Network:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Ref NetworkTemplateUrl
+      TimeoutInMinutes: 60
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+        VpcCidr: !Ref VpcCidr
+        ZoneA: !Ref ZoneA
+        ZoneB: !Ref ZoneB
+        S3PrefixListId: !Ref S3PrefixListId
+        FlowLogBucketArn: !Ref FlowLogBucketArn
+        ExposureMode: !Ref ExposureMode
+  Crypto:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Ref CryptoTemplateUrl
+      TimeoutInMinutes: 30
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+  DocumentStore:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Ref DocumentStoreTemplateUrl
+      TimeoutInMinutes: 45
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+        TrustedProductAccountId: !Ref TrustedProductAccountId
+Outputs:
+  Installation:
+    Value: !Ref AWS::StackId
+  ClientId:
+    Value: !Ref ClientId
+  EnvironmentId:
+    Value: !Ref EnvironmentId
+  ExposureMode:
+    Value: !Ref ExposureMode
+  VpcId:
+    Value: !GetAtt Network.Outputs.VpcId
+  WorkloadSubnetIds:
+    Value: !GetAtt Network.Outputs.WorkloadSubnetIds
+  EndpointSubnetIds:
+    Value: !GetAtt Network.Outputs.EndpointSubnetIds
+  DataSubnetIds:
+    Value: !GetAtt Network.Outputs.DataSubnetIds
+  PublicEdgeSubnetIds:
+    Value: !GetAtt Network.Outputs.PublicEdgeSubnetIds
+  EndpointClientGroupId:
+    Value: !GetAtt Network.Outputs.EndpointClientGroupId
+  EndpointGroupId:
+    Value: !GetAtt Network.Outputs.EndpointGroupId
+  DataGroupId:
+    Value: !GetAtt Network.Outputs.DataGroupId
+  S3EndpointId:
+    Value: !GetAtt Network.Outputs.S3EndpointId
+  SecretsEndpointId:
+    Value: !GetAtt Network.Outputs.SecretsEndpointId
+  EcrApiEndpointId:
+    Value: !GetAtt Network.Outputs.EcrApiEndpointId
+  EcrDkrEndpointId:
+    Value: !GetAtt Network.Outputs.EcrDkrEndpointId
+  EksEndpointId:
+    Value: !GetAtt Network.Outputs.EksEndpointId
+  EksAuthEndpointId:
+    Value: !GetAtt Network.Outputs.EksAuthEndpointId
+  Ec2EndpointId:
+    Value: !GetAtt Network.Outputs.Ec2EndpointId
+  StsEndpointId:
+    Value: !GetAtt Network.Outputs.StsEndpointId
+  ElasticLoadBalancingEndpointId:
+    Value: !GetAtt Network.Outputs.ElasticLoadBalancingEndpointId
+  TenantKeyArn:
+    Value: !GetAtt Crypto.Outputs.TenantKeyArn
+  SecretsPrefix:
+    Value: !GetAtt Crypto.Outputs.SecretsPrefix
+  BootstrapSecretArn:
+    Value: !GetAtt Crypto.Outputs.BootstrapSecretArn
+  TenantSecretsReadRoleArn:
+    Value: !GetAtt Crypto.Outputs.TenantSecretsReadRoleArn
+  TenantSecretsAdminRoleArn:
+    Value: !GetAtt Crypto.Outputs.TenantSecretsAdminRoleArn
+  FoundationDocsBucketName:
+    Value: !GetAtt DocumentStore.Outputs.FoundationDocsBucketName
+  FoundationDocsBucketArn:
+    Value: !GetAtt DocumentStore.Outputs.FoundationDocsBucketArn
+  ProductDocumentsBucketName:
+    Value: !GetAtt DocumentStore.Outputs.ProductDocumentsBucketName
+  ProductDocumentsBucketArn:
+    Value: !GetAtt DocumentStore.Outputs.ProductDocumentsBucketArn
+  DocumentsKeyArn:
+    Value: !GetAtt DocumentStore.Outputs.DocumentsKeyArn
+  FoundationDocsPublisherRoleArn:
+    Value: !GetAtt DocumentStore.Outputs.FoundationDocsPublisherRoleArn
+  FoundationDocsReaderRoleArn:
+    Value: !GetAtt DocumentStore.Outputs.FoundationDocsReaderRoleArn
+  ProductDocumentServiceRoleArn:
+    Value: !GetAtt DocumentStore.Outputs.ProductDocumentServiceRoleArn
+  DocumentStoreAdminRoleArn:
+    Value: !GetAtt DocumentStore.Outputs.DocumentStoreAdminRoleArn

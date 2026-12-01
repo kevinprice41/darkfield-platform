@@ -1,0 +1,23 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield foundation proof — account-local release marker for multi-path install rehearsal
+Resources:
+  ReleaseMarker:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/darkfield/foundation/${AWS::StackName}/release'
+      Type: String
+      Value: '0.1.0'
+      Description: Darkfield Engineering foundation proof release
+      Tags:
+        Application: darkfield-foundation
+        Purpose: install-proof
+Outputs:
+  Release:
+    Description: Installed proof release identifier
+    Value: !GetAtt ReleaseMarker.Value
+  MarkerName:
+    Description: SSM parameter that holds the release marker
+    Value: !Ref ReleaseMarker
+  Installation:
+    Description: CloudFormation stack ID for this install
+    Value: !Ref AWS::StackId

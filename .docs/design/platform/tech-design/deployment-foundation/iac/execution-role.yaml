@@ -1,0 +1,54 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: CloudFormation execution role for the Darkfield foundation proof release
+Parameters:
+  RoleName:
+    Type: String
+    Default: DarkfieldFoundationExecution
+Resources:
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Pass this role to CloudFormation when installing the Darkfield foundation proof
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: FoundationProofPermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: NestedStacks
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplate
+                  - cloudformation:ListStackResources
+                Resource: '*'
+              - Sid: ReleaseMarker
+                Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                  - ssm:DeleteParameter
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:AddTagsToResource
+                  - ssm:RemoveTagsFromResource
+                  - ssm:ListTagsForResource
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/darkfield/foundation/*'
+              - Sid: PassNothingElse
+                Effect: Deny
+                Action: iam:PassRole
+                Resource: '*'
+Outputs:
+  ExecutionRoleArn:
+    Description: Pass this ARN to CloudFormation with --role-arn
+    Value: !GetAtt ExecutionRole.Arn

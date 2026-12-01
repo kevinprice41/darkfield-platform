@@ -1,0 +1,107 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant private EKS cluster (API private-only)
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  KubernetesVersion:
+    Type: String
+    Default: '1.31'
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  WorkloadSubnetIds:
+    Type: CommaDelimitedList
+    Description: Private workload subnets (two AZs)
+  EndpointGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: VPC interface endpoint security group (allow 443 from EKS nodes)
+Resources:
+  ClusterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'DarkfieldEksCluster-${ClientId}-${EnvironmentId}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: eks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEKSClusterPolicy'
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  ClusterSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub 'Darkfield EKS cluster ${ClientId}/${EnvironmentId}'
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-eks-cluster'
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  Cluster:
+    Type: AWS::EKS::Cluster
+    Properties:
+      Name: !Sub 'darkfield-${ClientId}-${EnvironmentId}'
+      Version: !Ref KubernetesVersion
+      RoleArn: !GetAtt ClusterRole.Arn
+      ResourcesVpcConfig:
+        SubnetIds: !Ref WorkloadSubnetIds
+        SecurityGroupIds:
+          - !Ref ClusterSecurityGroup
+        EndpointPublicAccess: false
+        EndpointPrivateAccess: true
+      AccessConfig:
+        AuthenticationMode: API_AND_CONFIG_MAP
+        BootstrapClusterCreatorAdminPermissions: true
+      Logging:
+        ClusterLogging:
+          EnabledTypes:
+            - Type: api
+            - Type: audit
+            - Type: authenticator
+            - Type: controllerManager
+            - Type: scheduler
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  EndpointTlsFromCluster:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref EndpointGroupId
+      SourceSecurityGroupId: !GetAtt Cluster.ClusterSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      Description: EKS nodes to VPC interface endpoints
+
+Outputs:
+  ClusterName:
+    Value: !Ref Cluster
+  ClusterArn:
+    Value: !GetAtt Cluster.Arn
+  ClusterEndpoint:
+    Value: !GetAtt Cluster.Endpoint
+  ClusterSecurityGroupId:
+    Value: !Ref ClusterSecurityGroup
+  EksManagedClusterSecurityGroupId:
+    Value: !GetAtt Cluster.ClusterSecurityGroupId
+  ClusterRoleArn:
+    Value: !GetAtt ClusterRole.Arn
+  CertificateAuthorityData:
+    Value: !GetAtt Cluster.CertificateAuthorityData

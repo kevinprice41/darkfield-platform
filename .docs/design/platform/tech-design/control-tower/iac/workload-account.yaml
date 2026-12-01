@@ -1,0 +1,50 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Request one Darkfield hosted tenant account through Control Tower Account Factory
+Parameters:
+  ProductId:
+    Type: String
+  ProvisioningArtifactId:
+    Type: String
+  PathId:
+    Type: String
+  ManagedOrganizationalUnit:
+    Type: String
+    Description: Registered OU in Name (ou-id) format from workload-ou AccountFactoryTarget
+  AccountName:
+    Type: String
+  AccountEmail:
+    Type: String
+  SSOUserEmail:
+    Type: String
+  SSOUserFirstName:
+    Type: String
+  SSOUserLastName:
+    Type: String
+Resources:
+  AccountRequest:
+    Type: AWS::ServiceCatalog::CloudFormationProvisionedProduct
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      ProductId: !Ref ProductId
+      ProvisioningArtifactId: !Ref ProvisioningArtifactId
+      PathId: !Ref PathId
+      ProvisionedProductName: !Ref AWS::StackName
+      ProvisioningParameters:
+        - Key: ManagedOrganizationalUnit
+          Value: !Ref ManagedOrganizationalUnit
+        - Key: AccountName
+          Value: !Ref AccountName
+        - Key: AccountEmail
+          Value: !Ref AccountEmail
+        - Key: SSOUserEmail
+          Value: !Ref SSOUserEmail
+        - Key: SSOUserFirstName
+          Value: !Ref SSOUserFirstName
+        - Key: SSOUserLastName
+          Value: !Ref SSOUserLastName
+Outputs:
+  ProvisionedProductId:
+    Value: !GetAtt AccountRequest.ProvisionedProductId
+  ProvisionedProductStatus:
+    Value: !GetAtt AccountRequest.ProvisionedProductStatus

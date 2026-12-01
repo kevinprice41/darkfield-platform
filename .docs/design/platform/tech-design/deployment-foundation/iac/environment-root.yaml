@@ -1,0 +1,20 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Portable Darkfield environment root — same entry point for hosted tenants and customer installs
+Parameters:
+  ReleaseTemplateUrl:
+    Type: String
+    Description: Regional HTTPS URL of the immutable nested release template for this version
+    AllowedPattern: 'https://.+'
+Resources:
+  Foundation:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Ref ReleaseTemplateUrl
+      TimeoutInMinutes: 30
+Outputs:
+  Release:
+    Description: Release identifier reported by the nested foundation stack
+    Value: !GetAtt Foundation.Outputs.Release
+  Installation:
+    Description: Root stack ID for this environment install
+    Value: !Ref AWS::StackId

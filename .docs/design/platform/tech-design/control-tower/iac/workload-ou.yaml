@@ -1,0 +1,45 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Create one Darkfield workload OU and register it with Control Tower
+Parameters:
+  RootId:
+    Type: String
+    AllowedPattern: 'r-[a-z0-9]+'
+    Description: Organizations root ID
+  Name:
+    Type: String
+    AllowedValues: [Nonproduction, Production]
+  BaselineArn:
+    Type: String
+    Description: Regional AWSControlTowerBaseline ARN
+  BaselineVersion:
+    Type: String
+    Description: Baseline version compatible with the installed landing zone
+  IdentityCenterEnabledBaselineArn:
+    Type: String
+    Description: Enabled Identity Center baseline ARN for this landing zone
+Resources:
+  WorkloadOU:
+    Type: AWS::Organizations::OrganizationalUnit
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      ParentId: !Ref RootId
+      Name: !Ref Name
+  Registration:
+    Type: AWS::ControlTower::EnabledBaseline
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TargetIdentifier: !GetAtt WorkloadOU.Arn
+      BaselineIdentifier: !Ref BaselineArn
+      BaselineVersion: !Ref BaselineVersion
+      Parameters:
+        - Key: IdentityCenterEnabledBaselineArn
+          Value: !Ref IdentityCenterEnabledBaselineArn
+Outputs:
+  OrganizationalUnitId:
+    Description: OU id for Account Factory
+    Value: !Ref WorkloadOU
+  AccountFactoryTarget:
+    Description: ManagedOrganizationalUnit value Account Factory expects
+    Value: !Sub '${Name} (${WorkloadOU})'

@@ -1,0 +1,113 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant edge root — DNS, ACM, WAFv2, and Shield readiness for public ALB ingress
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentDomain:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]+[a-z0-9]$'
+  AppHostname:
+    Type: String
+    Default: ''
+    Description: Defaults to app.<EnvironmentDomain> when empty
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  ExposureMode:
+    Type: String
+    Default: public-edge
+    AllowedValues: [private, public-edge]
+  WafRateLimit:
+    Type: Number
+    Default: 2000
+    MinValue: 100
+  EnableShieldAdvanced:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  DnsTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+  EdgeCertificateTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+  EdgeWafTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+Rules:
+  PublicEdgeRequiredForCert:
+    Assertions:
+      - Assert: !Equals [!Ref ExposureMode, public-edge]
+        AssertDescription: ExposureMode must be public-edge to issue a public ACM certificate and ALB hostname.
+Conditions:
+  HasAppHostname: !Not [!Equals [!Ref AppHostname, '']]
+Resources:
+  Dns:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Ref DnsTemplateUrl
+      TimeoutInMinutes: 30
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+        EnvironmentDomain: !Ref EnvironmentDomain
+        VpcId: !Ref VpcId
+        ExposureMode: !Ref ExposureMode
+  Certificate:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: Dns
+    Properties:
+      TemplateURL: !Ref EdgeCertificateTemplateUrl
+      TimeoutInMinutes: 60
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+        AppHostname: !If
+          - HasAppHostname
+          - !Ref AppHostname
+          - !Sub 'app.${EnvironmentDomain}'
+        PublicHostedZoneId: !GetAtt Dns.Outputs.PublicHostedZoneId
+  Waf:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: Dns
+    Properties:
+      TemplateURL: !Ref EdgeWafTemplateUrl
+      TimeoutInMinutes: 30
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+        RateLimit: !Ref WafRateLimit
+        EnableShieldAdvanced: !Ref EnableShieldAdvanced
+        PublicHostedZoneId: !GetAtt Dns.Outputs.PublicHostedZoneId
+Outputs:
+  Installation:
+    Value: !Ref AWS::StackId
+  ClientId:
+    Value: !Ref ClientId
+  EnvironmentId:
+    Value: !Ref EnvironmentId
+  EnvironmentDomain:
+    Value: !Ref EnvironmentDomain
+  ExposureMode:
+    Value: !Ref ExposureMode
+  AppHostname:
+    Value: !GetAtt Certificate.Outputs.AppHostname
+  PrivateHostedZoneId:
+    Value: !GetAtt Dns.Outputs.PrivateHostedZoneId
+  PublicHostedZoneId:
+    Value: !GetAtt Dns.Outputs.PublicHostedZoneId
+  CertificateArn:
+    Value: !GetAtt Certificate.Outputs.CertificateArn
+  WebACLArn:
+    Value: !GetAtt Waf.Outputs.WebACLArn
+  WebACLId:
+    Value: !GetAtt Waf.Outputs.WebACLId
+  WafLogGroupName:
+    Value: !GetAtt Waf.Outputs.WafLogGroupName
+  ShieldStandardNote:
+    Value: !GetAtt Waf.Outputs.ShieldStandardNote
+  ShieldAdvancedEnabled:
+    Value: !GetAtt Waf.Outputs.ShieldAdvancedEnabled

@@ -1,0 +1,172 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant edge protection — WAFv2 regional Web ACL, logging, Shield Advanced readiness
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  RateLimit:
+    Type: Number
+    Default: 2000
+    MinValue: 100
+    Description: WAF rate-based rule threshold (requests per 5-minute window per IP)
+  EnableShieldAdvanced:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: When true, outputs instruct operators to protect ALB + public zone after ALB exists (subscription required)
+  PublicHostedZoneId:
+    Type: String
+    Default: ''
+    Description: Optional public hosted zone ID for Shield Advanced DNS protection notes
+Conditions:
+  ShieldAdvancedEnabled: !Equals [!Ref EnableShieldAdvanced, 'true']
+Resources:
+  WafLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub 'aws-waf-logs-darkfield-${ClientId}-${EnvironmentId}'
+      RetentionInDays: 90
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  # WAFv2 requires the log group name to start with aws-waf-logs-
+  WafLogGroupPolicy:
+    Type: AWS::Logs::ResourcePolicy
+    Properties:
+      PolicyName: !Sub 'DarkfieldWafLogs-${ClientId}-${EnvironmentId}'
+      PolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AWSLogDeliveryWrite",
+              "Effect": "Allow",
+              "Principal": { "Service": "delivery.logs.amazonaws.com" },
+              "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+              "Resource": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:aws-waf-logs-darkfield-${ClientId}-${EnvironmentId}:*",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": "${AWS::AccountId}"
+                }
+              }
+            },
+            {
+              "Sid": "AWSLogDeliveryAclCheck",
+              "Effect": "Allow",
+              "Principal": { "Service": "delivery.logs.amazonaws.com" },
+              "Action": "logs:GetLogDelivery",
+              "Resource": "*"
+            }
+          ]
+        }
+
+  WebACL:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: !Sub 'darkfield-${ClientId}-${EnvironmentId}-edge'
+      Scope: REGIONAL
+      Description: !Sub 'Darkfield edge Web ACL (${ClientId}/${EnvironmentId})'
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub 'darkfield-${ClientId}-${EnvironmentId}-edge'
+      Rules:
+        - Name: AWSManagedRulesAmazonIpReputationList
+          Priority: 0
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesAmazonIpReputationList
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesAmazonIpReputationList
+        - Name: AWSManagedRulesCommonRuleSet
+          Priority: 1
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesCommonRuleSet
+        - Name: AWSManagedRulesKnownBadInputsRuleSet
+          Priority: 2
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesKnownBadInputsRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesKnownBadInputsRuleSet
+        - Name: RateLimitPerIp
+          Priority: 3
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref RateLimit
+              AggregateKeyType: IP
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: !Sub 'darkfield-${ClientId}-${EnvironmentId}-rate'
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-edge'
+
+  WebACLLogging:
+    Type: AWS::WAFv2::LoggingConfiguration
+    DependsOn: WafLogGroupPolicy
+    Properties:
+      ResourceArn: !GetAtt WebACL.Arn
+      LogDestinationConfigs:
+        - !GetAtt WafLogGroup.Arn
+      RedactedFields:
+        - SingleHeader:
+            Name: authorization
+        - SingleHeader:
+            Name: cookie
+
+Outputs:
+  WebACLArn:
+    Value: !GetAtt WebACL.Arn
+  WebACLId:
+    Value: !GetAtt WebACL.Id
+  WebACLName:
+    Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-edge'
+  WafLogGroupName:
+    Value: !Ref WafLogGroup
+  RateLimit:
+    Value: !Ref RateLimit
+  ShieldStandardNote:
+    Value: Shield Standard automatically protects internet-facing ALBs, Route 53, and ACM in this account at no additional cost.
+  ShieldAdvancedEnabled:
+    Value: !Ref EnableShieldAdvanced
+  ShieldAdvancedNextStep:
+    Condition: ShieldAdvancedEnabled
+    Value: !Sub
+      - 'After the ALB exists, create Shield Advanced protections for the ALB ARN and Route 53 hosted zone ${ZoneId}. Requires an active Shield Advanced subscription on this account.'
+      - ZoneId: !Ref PublicHostedZoneId

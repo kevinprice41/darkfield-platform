@@ -1,0 +1,505 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Per-tenant Darkfield documentation and product document store
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  TrustedProductAccountId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([0-9]{12})?$'
+    Description: Optional account that may assume ProductDocumentService (usually empty — same tenant account)
+Conditions:
+  HasTrustedProductAccount: !Not [!Equals [!Ref TrustedProductAccountId, '']]
+Resources:
+  DocumentsKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub 'Darkfield document store (${ClientId}-${EnvironmentId})'
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          # IAM policies on the managed roles grant key use. Keep the key policy
+          # account-scoped so CloudFormation does not create a role↔key cycle.
+          - Sid: EnableRootAccountAdmin
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: AllowAccountViaIam
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:DescribeKey
+              - kms:CreateGrant
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 's3.${AWS::Region}.amazonaws.com'
+              ArnLike:
+                aws:PrincipalArn:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/DarkfieldFoundationDocsPublisher-${ClientId}-${EnvironmentId}'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/DarkfieldFoundationDocsReader-${ClientId}-${EnvironmentId}'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/DarkfieldProductDocumentService-${ClientId}-${EnvironmentId}'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/DarkfieldDocumentStoreAdmin-${ClientId}-${EnvironmentId}'
+
+  DocumentsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/darkfield-documents-${ClientId}-${EnvironmentId}'
+      TargetKeyId: !Ref DocumentsKey
+
+  AccessLogsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireAccessLogs
+            Status: Enabled
+            ExpirationInDays: 365
+      Tags:
+        - Key: Application
+          Value: darkfield-document-store
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+        - Key: Purpose
+          Value: access-logs
+
+  AccessLogsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AccessLogsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt AccessLogsBucket.Arn
+              - !Sub '${AccessLogsBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: AllowS3LogDelivery
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${AccessLogsBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  FoundationDocsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt DocumentsKey.Arn
+      LoggingConfiguration:
+        DestinationBucketName: !Ref AccessLogsBucket
+        LogFilePrefix: foundation-docs/
+      LifecycleConfiguration:
+        Rules:
+          - Id: NoncurrentToGlacierIr
+            Status: Enabled
+            NoncurrentVersionTransitions:
+              - StorageClass: GLACIER_IR
+                TransitionInDays: 30
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      Tags:
+        - Key: Application
+          Value: darkfield-document-store
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+        - Key: Purpose
+          Value: foundation-documentation
+
+  ProductDocumentsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt DocumentsKey.Arn
+      LoggingConfiguration:
+        DestinationBucketName: !Ref AccessLogsBucket
+        LogFilePrefix: product-documents/
+      LifecycleConfiguration:
+        Rules:
+          - Id: NoncurrentToGlacierIr
+            Status: Enabled
+            NoncurrentVersionTransitions:
+              - StorageClass: GLACIER_IR
+                TransitionInDays: 30
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      Tags:
+        - Key: Application
+          Value: darkfield-document-store
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+        - Key: Purpose
+          Value: product-documents
+
+  FoundationDocsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FoundationDocsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt FoundationDocsBucket.Arn
+              - !Sub '${FoundationDocsBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: RejectCustomerProvidedKeys
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${FoundationDocsBucket.Arn}/*'
+            Condition:
+              'Null':
+                s3:x-amz-server-side-encryption-customer-algorithm: 'false'
+          - Sid: RejectNonKmsEncryption
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${FoundationDocsBucket.Arn}/*'
+            Condition:
+              StringNotEquals:
+                s3:x-amz-server-side-encryption: aws:kms
+
+  ProductDocumentsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ProductDocumentsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt ProductDocumentsBucket.Arn
+              - !Sub '${ProductDocumentsBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: RejectCustomerProvidedKeys
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${ProductDocumentsBucket.Arn}/*'
+            Condition:
+              'Null':
+                s3:x-amz-server-side-encryption-customer-algorithm: 'false'
+          - Sid: RejectNonKmsEncryption
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${ProductDocumentsBucket.Arn}/*'
+            Condition:
+              StringNotEquals:
+                s3:x-amz-server-side-encryption: aws:kms
+
+  FoundationDocsPublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'DarkfieldFoundationDocsPublisher-${ClientId}-${EnvironmentId}'
+      Description: Publish product, design, and technical documentation to the foundation docs bucket
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: FoundationDocsPublish
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ListFoundationPrefixes
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:ListBucketVersions
+                  - s3:GetBucketLocation
+                Resource: !GetAtt FoundationDocsBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - ''
+                      - 'product'
+                      - 'product/*'
+                      - 'design'
+                      - 'design/*'
+                      - 'technical'
+                      - 'technical/*'
+              - Sid: WriteFoundationObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                Resource:
+                  - !Sub '${FoundationDocsBucket.Arn}/product/*'
+                  - !Sub '${FoundationDocsBucket.Arn}/design/*'
+                  - !Sub '${FoundationDocsBucket.Arn}/technical/*'
+              - Sid: UseDocumentsKey
+                Effect: Allow
+                Action:
+                  - kms:Encrypt
+                  - kms:Decrypt
+                  - kms:GenerateDataKey*
+                  - kms:DescribeKey
+                Resource: !GetAtt DocumentsKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 's3.${AWS::Region}.amazonaws.com'
+      Tags:
+        - Key: Application
+          Value: darkfield-document-store
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  FoundationDocsReaderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'DarkfieldFoundationDocsReader-${ClientId}-${EnvironmentId}'
+      Description: Read-only access to foundation documentation
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: FoundationDocsRead
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ListFoundationBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:GetBucketLocation
+                Resource: !GetAtt FoundationDocsBucket.Arn
+              - Sid: ReadFoundationObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                Resource: !Sub '${FoundationDocsBucket.Arn}/*'
+              - Sid: DecryptDocumentsKey
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                Resource: !GetAtt DocumentsKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 's3.${AWS::Region}.amazonaws.com'
+      Tags:
+        - Key: Application
+          Value: darkfield-document-store
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  ProductDocumentServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'DarkfieldProductDocumentService-${ClientId}-${EnvironmentId}'
+      Description: Primary product runtime access to the product document store
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: sts:AssumeRole
+          - !If
+            - HasTrustedProductAccount
+            - Effect: Allow
+              Principal:
+                AWS: !Sub 'arn:${AWS::Partition}:iam::${TrustedProductAccountId}:root'
+              Action: sts:AssumeRole
+              Condition:
+                StringEquals:
+                  sts:ExternalId: !Sub 'darkfield-product-documents-${ClientId}-${EnvironmentId}'
+            - !Ref AWS::NoValue
+      Policies:
+        - PolicyName: ProductDocumentsAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ListProductDocuments
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:ListBucketVersions
+                  - s3:GetBucketLocation
+                Resource: !GetAtt ProductDocumentsBucket.Arn
+              - Sid: ReadWriteProductDocuments
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub '${ProductDocumentsBucket.Arn}/*'
+              - Sid: UseDocumentsKey
+                Effect: Allow
+                Action:
+                  - kms:Encrypt
+                  - kms:Decrypt
+                  - kms:GenerateDataKey*
+                  - kms:DescribeKey
+                Resource: !GetAtt DocumentsKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 's3.${AWS::Region}.amazonaws.com'
+      Tags:
+        - Key: Application
+          Value: darkfield-document-store
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  DocumentStoreAdminRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'DarkfieldDocumentStoreAdmin-${ClientId}-${EnvironmentId}'
+      Description: Break-glass administration for the document store (not for application traffic)
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonS3FullAccess'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AWSKeyManagementServicePowerUser'
+      Tags:
+        - Key: Application
+          Value: darkfield-document-store
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+Outputs:
+  ClientId:
+    Value: !Ref ClientId
+  EnvironmentId:
+    Value: !Ref EnvironmentId
+  DocumentsKeyArn:
+    Value: !GetAtt DocumentsKey.Arn
+  DocumentsKeyAlias:
+    Value: !Ref DocumentsKeyAlias
+  FoundationDocsBucketName:
+    Description: Platform product / design / technical documentation (use prefixes product/, design/, technical/)
+    Value: !Ref FoundationDocsBucket
+  FoundationDocsBucketArn:
+    Value: !GetAtt FoundationDocsBucket.Arn
+  ProductDocumentsBucketName:
+    Description: Primary product document store
+    Value: !Ref ProductDocumentsBucket
+  ProductDocumentsBucketArn:
+    Value: !GetAtt ProductDocumentsBucket.Arn
+  AccessLogsBucketName:
+    Value: !Ref AccessLogsBucket
+  FoundationDocsPublisherRoleArn:
+    Value: !GetAtt FoundationDocsPublisherRole.Arn
+  FoundationDocsReaderRoleArn:
+    Value: !GetAtt FoundationDocsReaderRole.Arn
+  ProductDocumentServiceRoleArn:
+    Value: !GetAtt ProductDocumentServiceRole.Arn
+  DocumentStoreAdminRoleArn:
+    Value: !GetAtt DocumentStoreAdminRole.Arn

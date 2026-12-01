@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Darkfield Engineering · Product Management</title>
+<link rel="stylesheet" href="product-management.css">
+<script defer src="product-management.js"></script>
+<link rel="stylesheet" href="darkfield.css"></head>
+<body>
+<header class="mast">
+  <a class="brand" href="design-narrative.html#product-management"><img class="brand-logo" src="logos/Darkfield Engineering Logo.png" alt="Darkfield Engineering"></a>
+  <nav aria-label="Factory navigation"><a href="design-narrative.html#overview">Factory map</a><span aria-current="page">Product Management</span></nav>
+  <span class="mode">Interactive prototype</span>
+</header>
+<main>
+  <section class="intro" aria-labelledby="title">
+    <div class="eyebrow">Factory stage 01 / Product Management</div>
+    <h1 id="title">Product discovery<span>.</span></h1>
+    <p>Bring the idea and the documents behind it. Run discovery, review the evidence, then publish a requirements spec that Design and Architecture can trace back to its sources.</p>
+  </section>
+  <nav class="route" aria-label="Product discovery scenes">
+    <div class="rail" aria-hidden="true"><span id="runner"></span></div>
+    <button type="button" data-stage="0"><span>01</span><strong>Intake</strong><small>Idea + sources</small></button>
+    <button type="button" data-stage="1"><span>02</span><strong>Discovery</strong><small>Agent run</small></button>
+    <button type="button" data-stage="2"><span>03</span><strong>Review</strong><small>Requirements</small></button>
+    <button type="button" data-stage="3"><span>04</span><strong>Publish</strong><small>Knowledge graph</small></button>
+    <button type="button" data-stage="4"><span>05</span><strong>Extend</strong><small>Ontology</small></button>
+  </nav>
+  <section id="diagram" aria-label="Current workflow diagram"></section>
+  <div class="workspace">
+    <section class="stage" id="stage" aria-labelledby="scene-title"></section>
+    <aside class="context" id="context" aria-label="Current scene context"></aside>
+  </div>
+  <footer><span id="notice" role="status"></span><a href="resources/index.html#phase-2" target="_blank" rel="noopener">Lifecycle reference ↗</a><a href="resources/index(1).html" target="_blank" rel="noopener">Architecture reference ↗</a></footer>
+</main>
+<dialog id="source-dialog" aria-labelledby="source-title">
+  <form method="dialog"><button class="quiet" aria-label="Close source">×</button></form>
+  <div class="eyebrow" id="source-meta"></div>
+  <h2 id="source-title"></h2>
+  <pre id="source-copy"></pre>
+</dialog>
+</body>
+</html>

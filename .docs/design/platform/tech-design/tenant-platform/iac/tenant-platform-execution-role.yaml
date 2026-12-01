@@ -1,0 +1,83 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: CloudFormation execution role for Darkfield tenant-platform, edge, and EKS releases
+Parameters:
+  RoleName:
+    Type: String
+    Default: DarkfieldTenantPlatformExecution
+Resources:
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Pass to CloudFormation when deploying tenant-root / edge-root / eks-root
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: TenantPlatformStackPermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Networking
+                Effect: Allow
+                Action:
+                  - ec2:*
+                  - logs:*
+                Resource: '*'
+              - Sid: CryptoSecretsDnsAcm
+                Effect: Allow
+                Action:
+                  - kms:*
+                  - secretsmanager:*
+                  - route53:*
+                  - acm:*
+                Resource: '*'
+              - Sid: EdgeWafShield
+                Effect: Allow
+                Action:
+                  - wafv2:*
+                  - shield:*
+                  - logs:*
+                Resource: '*'
+              - Sid: EksEcrElb
+                Effect: Allow
+                Action:
+                  - eks:*
+                  - ecr:*
+                  - elasticloadbalancing:*
+                  - autoscaling:*
+                  - application-autoscaling:*
+                Resource: '*'
+              - Sid: NestedStacksIamS3
+                Effect: Allow
+                Action:
+                  - cloudformation:*
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:PassRole
+                  - iam:CreateInstanceProfile
+                  - iam:DeleteInstanceProfile
+                  - iam:AddRoleToInstanceProfile
+                  - iam:RemoveRoleFromInstanceProfile
+                  - iam:GetInstanceProfile
+                  - iam:CreateServiceLinkedRole
+                  - s3:*
+                Resource: '*'
+Outputs:
+  ExecutionRoleArn:
+    Value: !GetAtt ExecutionRole.Arn

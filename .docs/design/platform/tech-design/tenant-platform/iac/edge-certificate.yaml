@@ -1,0 +1,43 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant ACM certificate for public app hostname (DNS validation)
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  AppHostname:
+    Type: String
+    Description: FQDN covered by the certificate (e.g. app.nonprod.acme.platform.example)
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]+[a-z0-9]$'
+  PublicHostedZoneId:
+    Type: String
+    Description: Route 53 public hosted zone ID used for ACM DNS validation
+    AllowedPattern: '^Z[A-Z0-9]+$'
+Resources:
+  AppCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Ref AppHostname
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: !Ref AppHostname
+          HostedZoneId: !Ref PublicHostedZoneId
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-app'
+
+Outputs:
+  ClientId:
+    Value: !Ref ClientId
+  EnvironmentId:
+    Value: !Ref EnvironmentId
+  AppHostname:
+    Value: !Ref AppHostname
+  CertificateArn:
+    Value: !Ref AppCertificate

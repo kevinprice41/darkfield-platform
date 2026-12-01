@@ -1,0 +1,180 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant KMS key, Secrets Manager prefix, and managed secret roles
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+Resources:
+  TenantKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub 'Darkfield tenant key (${ClientId}/${EnvironmentId})'
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableRootAccountAdmin
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: AllowTenantSecretRoles
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:DescribeKey
+              - kms:CreateGrant
+            Resource: '*'
+            Condition:
+              ArnLike:
+                aws:PrincipalArn:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/DarkfieldTenantSecretsRead-${ClientId}-${EnvironmentId}'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/DarkfieldTenantSecretsAdmin-${ClientId}-${EnvironmentId}'
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  TenantKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/darkfield-tenant-${ClientId}-${EnvironmentId}'
+      TargetKeyId: !Ref TenantKey
+
+  BootstrapSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '/darkfield/${ClientId}/${EnvironmentId}/bootstrap/platform'
+      Description: Placeholder secret proving the tenant secrets prefix
+      KmsKeyId: !GetAtt TenantKey.Arn
+      SecretString: !Sub '{"status":"installed","clientId":"${ClientId}","environmentId":"${EnvironmentId}"}'
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  TenantSecretsReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'DarkfieldTenantSecretsRead-${ClientId}-${EnvironmentId}'
+      Description: Read secrets under the tenant prefix
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadTenantSecrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ListPrefix
+                Effect: Allow
+                Action:
+                  - secretsmanager:ListSecrets
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    secretsmanager:ResourceTag/darkfield:clientId: !Ref ClientId
+                    secretsmanager:ResourceTag/darkfield:environmentId: !Ref EnvironmentId
+              - Sid: ReadSecrets
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:DescribeSecret
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:/darkfield/${ClientId}/${EnvironmentId}/*'
+              - Sid: Decrypt
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                Resource: !GetAtt TenantKey.Arn
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  TenantSecretsAdminRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'DarkfieldTenantSecretsAdmin-${ClientId}-${EnvironmentId}'
+      Description: Create and rotate secrets under the tenant prefix
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: AdminTenantSecrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ManageSecrets
+                Effect: Allow
+                Action:
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:UpdateSecret
+                  - secretsmanager:DeleteSecret
+                  - secretsmanager:PutSecretValue
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:TagResource
+                  - secretsmanager:UntagResource
+                  - secretsmanager:RotateSecret
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:/darkfield/${ClientId}/${EnvironmentId}/*'
+              - Sid: ListSecrets
+                Effect: Allow
+                Action:
+                  - secretsmanager:ListSecrets
+                Resource: '*'
+              - Sid: UseTenantKey
+                Effect: Allow
+                Action:
+                  - kms:Encrypt
+                  - kms:Decrypt
+                  - kms:GenerateDataKey*
+                  - kms:DescribeKey
+                  - kms:CreateGrant
+                Resource: !GetAtt TenantKey.Arn
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+Outputs:
+  ClientId:
+    Value: !Ref ClientId
+  EnvironmentId:
+    Value: !Ref EnvironmentId
+  TenantKeyArn:
+    Value: !GetAtt TenantKey.Arn
+  TenantKeyAlias:
+    Value: !Ref TenantKeyAlias
+  SecretsPrefix:
+    Description: All tenant secrets must live under this name prefix
+    Value: !Sub '/darkfield/${ClientId}/${EnvironmentId}/'
+  BootstrapSecretArn:
+    Value: !Ref BootstrapSecret
+  TenantSecretsReadRoleArn:
+    Value: !GetAtt TenantSecretsReadRole.Arn
+  TenantSecretsAdminRoleArn:
+    Value: !GetAtt TenantSecretsAdminRole.Arn

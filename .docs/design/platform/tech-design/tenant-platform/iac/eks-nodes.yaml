@@ -1,0 +1,160 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant EKS managed node groups — system, workload, admin
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  ClusterName:
+    Type: String
+  WorkloadSubnetIds:
+    Type: CommaDelimitedList
+  EndpointClientGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  ClusterSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  SystemInstanceTypes:
+    Type: CommaDelimitedList
+    Default: t3.medium
+  WorkloadInstanceTypes:
+    Type: CommaDelimitedList
+    Default: t3.large
+  AdminInstanceTypes:
+    Type: CommaDelimitedList
+    Default: t3.medium
+  SystemDesiredSize:
+    Type: Number
+    Default: 2
+  WorkloadDesiredSize:
+    Type: Number
+    Default: 2
+  AdminDesiredSize:
+    Type: Number
+    Default: 1
+Resources:
+  NodeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'DarkfieldEksNode-${ClientId}-${EnvironmentId}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEKSWorkerNodePolicy'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEKS_CNI_Policy'
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  NodeLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub 'darkfield-${ClientId}-${EnvironmentId}-eks-node'
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+        Monitoring:
+          Enabled: true
+
+  SystemNodeGroup:
+    Type: AWS::EKS::Nodegroup
+    Properties:
+      ClusterName: !Ref ClusterName
+      NodegroupName: system
+      NodeRole: !GetAtt NodeRole.Arn
+      Subnets: !Ref WorkloadSubnetIds
+      ScalingConfig:
+        MinSize: 1
+        DesiredSize: !Ref SystemDesiredSize
+        MaxSize: 4
+      InstanceTypes: !Ref SystemInstanceTypes
+      AmiType: AL2023_x86_64_STANDARD
+      CapacityType: ON_DEMAND
+      Labels:
+        workload: system
+      LaunchTemplate:
+        Id: !Ref NodeLaunchTemplate
+        Version: !GetAtt NodeLaunchTemplate.LatestVersionNumber
+      Tags:
+        darkfield:clientId: !Ref ClientId
+        darkfield:environmentId: !Ref EnvironmentId
+
+  WorkloadNodeGroup:
+    Type: AWS::EKS::Nodegroup
+    Properties:
+      ClusterName: !Ref ClusterName
+      NodegroupName: workload
+      NodeRole: !GetAtt NodeRole.Arn
+      Subnets: !Ref WorkloadSubnetIds
+      ScalingConfig:
+        MinSize: 1
+        DesiredSize: !Ref WorkloadDesiredSize
+        MaxSize: 8
+      InstanceTypes: !Ref WorkloadInstanceTypes
+      AmiType: AL2023_x86_64_STANDARD
+      CapacityType: ON_DEMAND
+      Labels:
+        workload: app
+      LaunchTemplate:
+        Id: !Ref NodeLaunchTemplate
+        Version: !GetAtt NodeLaunchTemplate.LatestVersionNumber
+      Tags:
+        darkfield:clientId: !Ref ClientId
+        darkfield:environmentId: !Ref EnvironmentId
+
+  AdminNodeGroup:
+    Type: AWS::EKS::Nodegroup
+    Properties:
+      ClusterName: !Ref ClusterName
+      NodegroupName: admin
+      NodeRole: !GetAtt NodeRole.Arn
+      Subnets: !Ref WorkloadSubnetIds
+      ScalingConfig:
+        MinSize: 0
+        DesiredSize: !Ref AdminDesiredSize
+        MaxSize: 2
+      InstanceTypes: !Ref AdminInstanceTypes
+      AmiType: AL2023_x86_64_STANDARD
+      CapacityType: ON_DEMAND
+      Labels:
+        workload: admin
+      Taints:
+        - Key: workload
+          Value: admin
+          Effect: NO_SCHEDULE
+      LaunchTemplate:
+        Id: !Ref NodeLaunchTemplate
+        Version: !GetAtt NodeLaunchTemplate.LatestVersionNumber
+      Tags:
+        darkfield:clientId: !Ref ClientId
+        darkfield:environmentId: !Ref EnvironmentId
+
+  # Attach tenant endpoint-client + cluster SGs to node ENIs created by the node groups.
+  # Managed node groups use the cluster primary SG; additional SGs are applied via
+  # remote access / custom networking when needed. Document attaching EndpointClientGroupId
+  # in runbook verification for PrivateLink from nodes.
+
+Outputs:
+  NodeRoleArn:
+    Value: !GetAtt NodeRole.Arn
+  SystemNodeGroupName:
+    Value: !Ref SystemNodeGroup
+  WorkloadNodeGroupName:
+    Value: !Ref WorkloadNodeGroup
+  AdminNodeGroupName:
+    Value: !Ref AdminNodeGroup
+  EndpointClientGroupId:
+    Value: !Ref EndpointClientGroupId
+  ClusterSecurityGroupId:
+    Value: !Ref ClusterSecurityGroupId

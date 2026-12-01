@@ -1,0 +1,41 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield Engineering Control Tower landing zone (version 4.0), one governed Region
+Parameters:
+  AuditAccountId:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+    Description: 12-digit audit account in the Security OU
+  LogArchiveAccountId:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+    Description: 12-digit log archive account in the Security OU
+Resources:
+  LandingZone:
+    Type: AWS::ControlTower::LandingZone
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Version: '4.0'
+      Manifest:
+        governedRegions:
+          - !Ref AWS::Region
+        accessManagement:
+          enabled: true
+        backup:
+          enabled: false
+        centralizedLogging:
+          enabled: true
+          accountId: !Ref LogArchiveAccountId
+        config:
+          enabled: true
+          accountId: !Ref AuditAccountId
+        securityRoles:
+          enabled: true
+          accountId: !Ref AuditAccountId
+Outputs:
+  LandingZoneArn:
+    Description: ARN of the Darkfield hosted landing zone
+    Value: !GetAtt LandingZone.Arn
+  HomeRegion:
+    Description: Region where this landing zone was created
+    Value: !Ref AWS::Region

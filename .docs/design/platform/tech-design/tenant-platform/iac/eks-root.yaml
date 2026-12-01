@@ -1,0 +1,142 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant EKS root — registry, private cluster, node groups, add-ons IAM, storage
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  KubernetesVersion:
+    Type: String
+    Default: '1.31'
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  WorkloadSubnetIds:
+    Type: String
+    Description: Comma-separated workload subnet IDs from tenant-platform network outputs
+  EndpointGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  EndpointClientGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM cert ARN from edge-root (passed through for LBC Ingress contract)
+  RegistryTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+  EksClusterTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+  EksNodesTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+  EksAddonsTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+  EksStorageTemplateUrl:
+    Type: String
+    AllowedPattern: 'https://.+'
+Resources:
+  Registry:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Ref RegistryTemplateUrl
+      TimeoutInMinutes: 30
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+
+  Storage:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Ref EksStorageTemplateUrl
+      TimeoutInMinutes: 45
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+
+  Cluster:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Ref EksClusterTemplateUrl
+      TimeoutInMinutes: 60
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+        KubernetesVersion: !Ref KubernetesVersion
+        VpcId: !Ref VpcId
+        WorkloadSubnetIds: !Ref WorkloadSubnetIds
+        EndpointGroupId: !Ref EndpointGroupId
+
+  Nodes:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: Cluster
+    Properties:
+      TemplateURL: !Ref EksNodesTemplateUrl
+      TimeoutInMinutes: 60
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+        ClusterName: !GetAtt Cluster.Outputs.ClusterName
+        WorkloadSubnetIds: !Ref WorkloadSubnetIds
+        EndpointClientGroupId: !Ref EndpointClientGroupId
+        ClusterSecurityGroupId: !GetAtt Cluster.Outputs.ClusterSecurityGroupId
+
+  Addons:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: Nodes
+    Properties:
+      TemplateURL: !Ref EksAddonsTemplateUrl
+      TimeoutInMinutes: 60
+      Parameters:
+        ClientId: !Ref ClientId
+        EnvironmentId: !Ref EnvironmentId
+        ClusterName: !GetAtt Cluster.Outputs.ClusterName
+        MountBucketArn: !GetAtt Storage.Outputs.MountBucketArn
+        BackupBucketArn: !GetAtt Storage.Outputs.BackupBucketArn
+        EksStorageKeyArn: !GetAtt Storage.Outputs.EksStorageKeyArn
+        CertificateArn: !Ref CertificateArn
+
+Outputs:
+  Installation:
+    Value: !Ref AWS::StackId
+  ClientId:
+    Value: !Ref ClientId
+  EnvironmentId:
+    Value: !Ref EnvironmentId
+  ClusterName:
+    Value: !GetAtt Cluster.Outputs.ClusterName
+  ClusterArn:
+    Value: !GetAtt Cluster.Outputs.ClusterArn
+  ClusterEndpoint:
+    Value: !GetAtt Cluster.Outputs.ClusterEndpoint
+  ClusterSecurityGroupId:
+    Value: !GetAtt Cluster.Outputs.ClusterSecurityGroupId
+  EksManagedClusterSecurityGroupId:
+    Value: !GetAtt Cluster.Outputs.EksManagedClusterSecurityGroupId
+  NodeRoleArn:
+    Value: !GetAtt Nodes.Outputs.NodeRoleArn
+  SystemNodeGroupName:
+    Value: !GetAtt Nodes.Outputs.SystemNodeGroupName
+  WorkloadNodeGroupName:
+    Value: !GetAtt Nodes.Outputs.WorkloadNodeGroupName
+  AdminNodeGroupName:
+    Value: !GetAtt Nodes.Outputs.AdminNodeGroupName
+  PlatformRepositoryUri:
+    Value: !GetAtt Registry.Outputs.PlatformRepositoryUri
+  AppRepositoryUri:
+    Value: !GetAtt Registry.Outputs.AppRepositoryUri
+  MountBucketName:
+    Value: !GetAtt Storage.Outputs.MountBucketName
+  BackupBucketName:
+    Value: !GetAtt Storage.Outputs.BackupBucketName
+  LoadBalancerControllerRoleArn:
+    Value: !GetAtt Addons.Outputs.LoadBalancerControllerRoleArn
+  VeleroRoleArn:
+    Value: !GetAtt Addons.Outputs.VeleroRoleArn
+  MountpointCsiRoleArn:
+    Value: !GetAtt Addons.Outputs.MountpointCsiRoleArn
+  CertificateArn:
+    Value: !Ref CertificateArn

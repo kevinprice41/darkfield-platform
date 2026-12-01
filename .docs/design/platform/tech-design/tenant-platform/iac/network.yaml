@@ -1,0 +1,476 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Darkfield tenant VPC — two AZ private foundation, EKS/ECR PrivateLink, public-edge ELB tags
+Parameters:
+  ClientId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  EnvironmentId:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+  VpcCidr:
+    Type: String
+    Description: IPAM-approved aligned IPv4 /16
+    AllowedPattern: '([0-9]{1,3}\.){2}0\.0/16'
+  ZoneA:
+    Type: AWS::EC2::AvailabilityZone::Name
+  ZoneB:
+    Type: AWS::EC2::AvailabilityZone::Name
+  S3PrefixListId:
+    Type: String
+    Description: Regional com.amazonaws.REGION.s3 managed prefix list ID
+  FlowLogBucketArn:
+    Type: String
+    Description: S3 ARN for VPC flow logs (bucket policy must allow log delivery)
+  ExposureMode:
+    Type: String
+    Default: private
+    AllowedValues: [private, public-edge]
+    Description: public-edge attaches an IGW route to public-edge subnets only
+Rules:
+  DistinctZones:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ZoneA, !Ref ZoneB]]
+        AssertDescription: Choose two distinct Availability Zones.
+Conditions:
+  PublicEdge: !Equals [!Ref ExposureMode, public-edge]
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}'
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+        - Key: darkfield:environmentId
+          Value: !Ref EnvironmentId
+
+  FlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceType: VPC
+      ResourceId: !Ref Vpc
+      TrafficType: ALL
+      LogDestinationType: s3
+      LogDestination: !Ref FlowLogBucketArn
+      MaxAggregationInterval: 60
+      Tags:
+        - Key: darkfield:clientId
+          Value: !Ref ClientId
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: PublicEdge
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-igw'
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: PublicEdge
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  WorkloadRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-workload'
+  EndpointRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-endpoint'
+  DataRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-data'
+  PublicEdgeRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-public-edge'
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: PublicEdge
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicEdgeRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  # /16 → eight /20s: workload, endpoint, data, public-edge (A/B each)
+  WorkloadA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneA
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 8, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-workload-a'
+        - Key: Tier
+          Value: workload
+        - Key: kubernetes.io/role/internal-elb
+          Value: '1'
+        - Key: !Sub 'kubernetes.io/cluster/darkfield-${ClientId}-${EnvironmentId}'
+          Value: shared
+  WorkloadAAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref WorkloadA
+      RouteTableId: !Ref WorkloadRoutes
+  WorkloadB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneB
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 8, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-workload-b'
+        - Key: Tier
+          Value: workload
+        - Key: kubernetes.io/role/internal-elb
+          Value: '1'
+        - Key: !Sub 'kubernetes.io/cluster/darkfield-${ClientId}-${EnvironmentId}'
+          Value: shared
+  WorkloadBAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref WorkloadB
+      RouteTableId: !Ref WorkloadRoutes
+
+  EndpointA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneA
+      CidrBlock: !Select [2, !Cidr [!Ref VpcCidr, 8, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-endpoint-a'
+        - Key: Tier
+          Value: endpoint
+  EndpointAAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref EndpointA
+      RouteTableId: !Ref EndpointRoutes
+  EndpointB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneB
+      CidrBlock: !Select [3, !Cidr [!Ref VpcCidr, 8, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-endpoint-b'
+        - Key: Tier
+          Value: endpoint
+  EndpointBAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref EndpointB
+      RouteTableId: !Ref EndpointRoutes
+
+  DataA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneA
+      CidrBlock: !Select [4, !Cidr [!Ref VpcCidr, 8, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-data-a'
+        - Key: Tier
+          Value: data
+  DataAAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DataA
+      RouteTableId: !Ref DataRoutes
+  DataB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneB
+      CidrBlock: !Select [5, !Cidr [!Ref VpcCidr, 8, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-data-b'
+        - Key: Tier
+          Value: data
+  DataBAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DataB
+      RouteTableId: !Ref DataRoutes
+
+  PublicEdgeA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneA
+      CidrBlock: !Select [6, !Cidr [!Ref VpcCidr, 8, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-public-edge-a'
+        - Key: Tier
+          Value: public-edge
+        - Key: kubernetes.io/role/elb
+          Value: '1'
+        - Key: !Sub 'kubernetes.io/cluster/darkfield-${ClientId}-${EnvironmentId}'
+          Value: shared
+  PublicEdgeAAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicEdgeA
+      RouteTableId: !Ref PublicEdgeRoutes
+  PublicEdgeB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneB
+      CidrBlock: !Select [7, !Cidr [!Ref VpcCidr, 8, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-public-edge-b'
+        - Key: Tier
+          Value: public-edge
+        - Key: kubernetes.io/role/elb
+          Value: '1'
+        - Key: !Sub 'kubernetes.io/cluster/darkfield-${ClientId}-${EnvironmentId}'
+          Value: shared
+  PublicEdgeBAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicEdgeB
+      RouteTableId: !Ref PublicEdgeRoutes
+
+  EndpointGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Darkfield interface VPC endpoints
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 1
+          ToPort: 1
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-endpoint'
+  ClientGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Darkfield workload clients of VPC endpoints
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: !Ref EndpointGroup
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-endpoint-client'
+  DataGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Darkfield data tier (no baseline ingress)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 1
+          ToPort: 1
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - Key: Name
+          Value: !Sub 'darkfield-${ClientId}-${EnvironmentId}-data'
+  EndpointTls:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref EndpointGroup
+      SourceSecurityGroupId: !Ref ClientGroup
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+
+  S3Gateway:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds: [!Ref WorkloadRoutes]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:GetObjectVersion
+              - s3:ListBucket
+              - s3:ListBucketVersions
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+
+  SecretsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref EndpointA, !Ref EndpointB]
+      SecurityGroupIds: [!Ref EndpointGroup]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action:
+              - secretsmanager:GetSecretValue
+              - secretsmanager:DescribeSecret
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+
+  # PrivateLink for EKS pulls, Pod Identity, CSI, and AWS Load Balancer Controller
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref EndpointA, !Ref EndpointB]
+      SecurityGroupIds: [!Ref EndpointGroup]
+  EcrDkrEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref EndpointA, !Ref EndpointB]
+      SecurityGroupIds: [!Ref EndpointGroup]
+  EksEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.eks'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref EndpointA, !Ref EndpointB]
+      SecurityGroupIds: [!Ref EndpointGroup]
+  EksAuthEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.eks-auth'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref EndpointA, !Ref EndpointB]
+      SecurityGroupIds: [!Ref EndpointGroup]
+  Ec2Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ec2'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref EndpointA, !Ref EndpointB]
+      SecurityGroupIds: [!Ref EndpointGroup]
+  StsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.sts'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref EndpointA, !Ref EndpointB]
+      SecurityGroupIds: [!Ref EndpointGroup]
+  ElasticLoadBalancingEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.elasticloadbalancing'
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref EndpointA, !Ref EndpointB]
+      SecurityGroupIds: [!Ref EndpointGroup]
+
+Outputs:
+  ClientId:
+    Value: !Ref ClientId
+  EnvironmentId:
+    Value: !Ref EnvironmentId
+  ExposureMode:
+    Value: !Ref ExposureMode
+  VpcId:
+    Value: !Ref Vpc
+  VpcCidr:
+    Value: !Ref VpcCidr
+  WorkloadSubnetIds:
+    Value: !Join [',', [!Ref WorkloadA, !Ref WorkloadB]]
+  EndpointSubnetIds:
+    Value: !Join [',', [!Ref EndpointA, !Ref EndpointB]]
+  DataSubnetIds:
+    Value: !Join [',', [!Ref DataA, !Ref DataB]]
+  PublicEdgeSubnetIds:
+    Value: !Join [',', [!Ref PublicEdgeA, !Ref PublicEdgeB]]
+  EndpointClientGroupId:
+    Value: !Ref ClientGroup
+  EndpointGroupId:
+    Value: !Ref EndpointGroup
+  DataGroupId:
+    Value: !Ref DataGroup
+  S3EndpointId:
+    Value: !Ref S3Gateway
+  SecretsEndpointId:
+    Value: !Ref SecretsEndpoint
+  EcrApiEndpointId:
+    Value: !Ref EcrApiEndpoint
+  EcrDkrEndpointId:
+    Value: !Ref EcrDkrEndpoint
+  EksEndpointId:
+    Value: !Ref EksEndpoint
+  EksAuthEndpointId:
+    Value: !Ref EksAuthEndpoint
+  Ec2EndpointId:
+    Value: !Ref Ec2Endpoint
+  StsEndpointId:
+    Value: !Ref StsEndpoint
+  ElasticLoadBalancingEndpointId:
+    Value: !Ref ElasticLoadBalancingEndpoint
